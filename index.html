@@ -10,8 +10,20 @@
 *{box-sizing:border-box}
 body{margin:0;font-family:Arial,sans-serif;background:#141821;color:#fff;min-height:100vh;display:flex;flex-direction:column}
 button,input{font:inherit}
-#video{width:100%;height:46vh;object-fit:cover;background:#000;display:block}
-#aviso{min-height:23vh;padding:16px;display:flex;flex-direction:column;justify-content:center;text-align:center;background:#2a3040}
+#visor{position:relative;height:54vh;overflow:hidden;background:#000}
+#video{width:100%;height:100%;object-fit:cover;display:block}
+#mira{position:absolute;left:50%;top:50%;width:min(76vw,44vh);height:min(76vw,44vh);transform:translate(-50%,-50%);border-radius:18px;box-shadow:0 0 0 100vmax rgba(0,0,0,.55);--cor:#fff}
+#mira i{position:absolute;width:52px;height:52px;border:7px solid var(--cor)}
+#mira i:nth-child(1){left:0;top:0;border-right:0;border-bottom:0;border-top-left-radius:18px}
+#mira i:nth-child(2){right:0;top:0;border-left:0;border-bottom:0;border-top-right-radius:18px}
+#mira i:nth-child(3){left:0;bottom:0;border-right:0;border-top:0;border-bottom-left-radius:18px}
+#mira i:nth-child(4){right:0;bottom:0;border-left:0;border-top:0;border-bottom-right-radius:18px}
+#mira b{position:absolute;left:8%;right:8%;height:3px;background:#ff3b3b;box-shadow:0 0 10px #ff3b3b;animation:varrer 1.8s ease-in-out infinite alternate}
+@keyframes varrer{from{top:8%}to{top:92%}}
+#mira.pegou{--cor:#2bff6a}#mira.pegou b{background:#2bff6a;box-shadow:0 0 10px #2bff6a}
+#achado{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#achado polygon{fill:rgba(43,255,106,.28);stroke:#2bff6a;stroke-width:5;stroke-linejoin:round}
+#aviso{min-height:18vh;padding:12px;display:flex;flex-direction:column;justify-content:center;text-align:center;background:#2a3040}
 #aviso b{font-size:30px;line-height:1.15}#aviso span{font-size:19px;margin-top:8px}
 #aviso.impressa{background:#ff5fd2;color:#000}#aviso.produzido{background:#0b8a2f}#aviso.embalado{background:#1155cc}
 #aviso.espera{background:#6b4bb8}#aviso.aviso{background:#ffc02e;color:#000}#aviso.erro{background:#d3202b}
@@ -25,9 +37,13 @@ button,input{font:inherit}
 </style>
 </head>
 <body>
-<video id="video" playsinline muted autoplay></video>
-<div id="aviso" role="status"><b>Aponte para o código</b><span>OS, canhoto ou etiqueta</span></div>
-<div id="barra"><span id="fila"></span><button id="luz" hidden>Luz</button><button id="corrigir">Corrigir cores</button></div>
+<div id="visor">
+  <video id="video" playsinline muted autoplay></video>
+  <div id="mira"><i></i><i></i><i></i><i></i><b></b></div>
+  <svg id="achado"></svg>
+</div>
+<div id="aviso" role="status"><b>Ponha o código na moldura</b><span>Só leio o que estiver dentro dela</span></div>
+<div id="barra"><span id="fila"></span><button id="luz" hidden>Luz</button></div>
 <ul id="lista"></ul>
 <div id="inicio">
   <h1>Leitor PEGA</h1>
@@ -146,6 +162,31 @@ async function atualizar() {
   } catch (e) {}
 }
 
+/** Só vale o código da loja que está dentro da moldura; se houver dois, o mais perto do centro. */
+function naMira(codigos) {
+  const v = $('video'), larg = v.clientWidth, alt = v.clientHeight, m = $('mira').offsetWidth / 2;
+  const escala = Math.max(larg / v.videoWidth, alt / v.videoHeight);          // o vídeo aparece cortado (object-fit: cover)
+  const dx = (larg - v.videoWidth * escala) / 2, dy = (alt - v.videoHeight * escala) / 2;
+  let melhor = null;
+  for (const c of codigos) {
+    if (!entender(c.rawValue)) continue;
+    const pontos = c.cornerPoints.map(p => [p.x * escala + dx, p.y * escala + dy]);
+    const x = pontos.reduce((s, p) => s + p[0], 0) / pontos.length - larg / 2, y = pontos.reduce((s, p) => s + p[1], 0) / pontos.length - alt / 2;
+    if (Math.abs(x) > m || Math.abs(y) > m) continue;
+    const longe = Math.hypot(x, y);
+    if (!melhor || longe < melhor.longe) melhor = { longe, pontos, codigo: c.rawValue };
+  }
+  return melhor;
+}
+
+let apagar = 0;
+function contornar(achado) {
+  $('achado').innerHTML = '<polygon points="' + achado.pontos.map(p => p.map(Math.round).join()).join(' ') + '"/>';
+  $('mira').className = 'pegou';
+  clearTimeout(apagar);
+  apagar = setTimeout(() => { $('achado').innerHTML = ''; $('mira').className = ''; }, 500);
+}
+
 async function lerCamera() {
   const formatos = ['qr_code', 'code_128'];
   let detector;
@@ -158,7 +199,7 @@ async function lerCamera() {
   const video = $('video');
   (async function olhar() {
     if (video.readyState >= 2 && !document.hidden) {
-      try { for (const c of await detector.detect(video)) lido(c.rawValue); } catch (e) {}
+      try { const achado = naMira(await detector.detect(video)); if (achado) { contornar(achado); lido(achado.codigo); } } catch (e) {}
     }
     setTimeout(olhar, 60);
   })();
@@ -192,19 +233,6 @@ $('comecar').onclick = async () => {
   if (!olhando) { olhando = true; lerCamera(); }
   navigator.wakeLock?.request('screen').catch(() => {});
   atualizar(); enviar();
-};
-
-let confirmar = 0;
-$('corrigir').onclick = async () => {
-  if (Date.now() - confirmar > 6000) {
-    confirmar = Date.now();
-    mostrar('aviso', 'Toque de novo para corrigir', 'Refaz as cores das leituras do aplicativo antigo, de 28/12 em diante');
-    return;
-  }
-  confirmar = 0;
-  mostrar('', 'Corrigindo…');
-  try { const j = await chamar({ acao: 'corrigir' }); mostrar('embalado', 'Cores corrigidas', j.corrigidos + ' pedido(s)'); }
-  catch (e) { mostrar('erro', 'Não corrigi', e.message); }
 };
 
 $('quem').value = pegar('quem', '');
