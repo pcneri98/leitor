@@ -27,8 +27,9 @@ button,input{font:inherit}
 #aviso b{font-size:30px;line-height:1.15}#aviso span{font-size:19px;margin-top:8px}
 #aviso.impressa{background:#ff5fd2;color:#000}#aviso.produzido{background:#0b8a2f}#aviso.embalado{background:#1155cc}
 #aviso.espera{background:#6b4bb8}#aviso.aviso{background:#ffc02e;color:#000}#aviso.erro{background:#d3202b}
-#barra{display:flex;gap:8px;padding:10px;align-items:center;font-size:16px}#fila{flex:1}
+#barra{display:flex;gap:8px;padding:10px;align-items:center;font-size:16px}#fila{padding:0 12px 10px;font-size:16px}
 #barra button,.grande{border:0;border-radius:10px;padding:12px 16px;background:#3b4560;color:#fff}
+#barra #parar{flex:1;background:#d3202b;font-size:22px;font-weight:bold;padding:16px}
 #lista{list-style:none;margin:0;padding:0 10px 20px;font-size:16px}#lista li{padding:9px 4px;border-top:1px solid #30384a}
 #inicio{position:fixed;inset:0;background:#141821;padding:28px 22px;display:flex;flex-direction:column;gap:16px;justify-content:center;text-align:center}
 #inicio[hidden]{display:none}#inicio h1{margin:0}#inicio p{margin:0;font-size:19px}
@@ -43,7 +44,8 @@ button,input{font:inherit}
   <svg id="achado"></svg>
 </div>
 <div id="aviso" role="status"><b>Ponha o código na moldura</b><span>Só leio o que estiver dentro dela</span></div>
-<div id="barra"><span id="fila"></span><button id="luz" hidden>Luz</button></div>
+<div id="barra"><button id="parar">PARAR</button><button id="zoom">Zoom 2x</button><button id="luz" hidden>Luz</button></div>
+<div id="fila"></div>
 <ul id="lista"></ul>
 <div id="inicio">
   <h1>Leitor PEGA</h1>
@@ -106,7 +108,14 @@ function lido(codigo) {
   const agora = Date.now(), c = entender(codigo);
   if (!c) return;                                             // CEP, nota fiscal e outros códigos da etiqueta são ignorados
   const id = c.tipo + c.valor;
-  if (agora - (recentes.get(id) || 0) < 6000) { recentes.set(id, agora); return; }
+  acordar();
+  clearTimeout(volta);
+  volta = setTimeout(() => mostrar(...PRONTO), 2500);
+  if (agora - (recentes.get(id) || 0) < 6000) {
+    recentes.set(id, agora);
+    if (!$('aviso').className) mostrar('', 'Este já foi lido ✅', 'Ponha outro código na moldura');
+    return;
+  }
   recentes.set(id, agora);
   const p = c.tipo === 'embalado' ? rastreios.get(c.valor) : pedidos.get(c.valor);
   const os = p ? p[1] : c.valor, hora = new Date().toLocaleTimeString('pt-BR').slice(0, 5);
@@ -115,6 +124,7 @@ function lido(codigo) {
   else if (p && p[3] === 'enviado' && c.tipo !== 'embalado') { mostrar('aviso', 'JÁ ENVIADO', os); bom = false; }
   else if (!p && pedidos.size && c.tipo === 'embalado') mostrar('espera', 'ETIQUETA GUARDADA', 'Marca embalado quando o rastreio entrar na planilha');
   else mostrar(c.tipo, TITULO[c.tipo], os);
+  if (!bom) clearTimeout(volta);                              // alerta de cancelado fica na tela até a próxima leitura
   tocar(bom);
   const chave = agora + '-' + Math.random().toString(36).slice(2, 7);
   fila.push({ chave, codigo, quem: pegar('quem', '') });
@@ -162,10 +172,17 @@ async function atualizar() {
   } catch (e) {}
 }
 
+let zoomDigital = 1;                                          // quando o celular não tem zoom na câmera
+/** O vídeo aparece cortado (object-fit: cover) e pode estar ampliado. */
+function escalaNaTela() {
+  const v = $('video');
+  return Math.max(v.clientWidth / v.videoWidth, v.clientHeight / v.videoHeight) * zoomDigital;
+}
+
 /** Só vale o código da loja que está dentro da moldura; se houver dois, o mais perto do centro. */
 function naMira(codigos) {
   const v = $('video'), larg = v.clientWidth, alt = v.clientHeight, m = $('mira').offsetWidth / 2;
-  const escala = Math.max(larg / v.videoWidth, alt / v.videoHeight);          // o vídeo aparece cortado (object-fit: cover)
+  const escala = escalaNaTela();
   const dx = (larg - v.videoWidth * escala) / 2, dy = (alt - v.videoHeight * escala) / 2;
   let melhor = null;
   for (const c of codigos) {
@@ -187,35 +204,87 @@ function contornar(achado) {
   apagar = setTimeout(() => { $('achado').innerHTML = ''; $('mira').className = ''; }, 500);
 }
 
+const tela = document.createElement('canvas'), pincel = tela.getContext('2d', { willReadFrequently: true });
+/** Lê só o pedaço da moldura, ampliado: o QR da OS é pequeno e some na imagem inteira. */
+async function lerMoldura(detector, folga = 1.2) {
+  const v = $('video'), lado = Math.min($('mira').offsetWidth * folga / escalaNaTela(), v.videoWidth, v.videoHeight);
+  const x0 = (v.videoWidth - lado) / 2, y0 = (v.videoHeight - lado) / 2;
+  const vezes = Math.min(3, Math.max(1, 1000 / lado));
+  tela.width = tela.height = Math.round(lado * vezes);
+  pincel.imageSmoothingQuality = 'high';
+  pincel.drawImage(v, x0, y0, lado, lado, 0, 0, tela.width, tela.height);
+  return (await detector.detect(tela)).map(c => ({ rawValue: c.rawValue, cornerPoints: c.cornerPoints.map(p => ({ x: p.x / vezes + x0, y: p.y / vezes + y0 })) }));
+}
+
 async function lerCamera() {
-  const formatos = ['qr_code', 'code_128'];
-  let detector;
+  const formatos = ['qr_code', 'code_128'], leitores = [];
   const nativos = 'BarcodeDetector' in window ? await window.BarcodeDetector.getSupportedFormats().catch(() => []) : [];
-  if (formatos.every(f => nativos.includes(f))) detector = new window.BarcodeDetector({ formats: formatos });
-  else {
-    BarcodeDetectionAPI.prepareZXingModule({ overrides: { locateFile: (a, b) => a.endsWith('.wasm') ? 'zxing_reader.wasm' : b + a } });
-    detector = new BarcodeDetectionAPI.BarcodeDetector({ formats: formatos });
-  }
+  if (formatos.every(f => nativos.includes(f))) leitores.push(new window.BarcodeDetector({ formats: formatos }));
+  // O segundo leitor entra sempre: um acha o que o outro perde.
+  BarcodeDetectionAPI.prepareZXingModule({ overrides: { locateFile: (a, b) => a.endsWith('.wasm') ? 'zxing_reader.wasm' : b + a } });
+  leitores.push(new BarcodeDetectionAPI.BarcodeDetector({ formats: formatos }));
   const video = $('video');
+  let vez = 0;
   (async function olhar() {
-    if (video.readyState >= 2 && !document.hidden) {
-      try { const achado = naMira(await detector.detect(video)); if (achado) { contornar(achado); lido(achado.codigo); } } catch (e) {}
+    if (fluxo && video.readyState >= 2 && !document.hidden) {
+      try {
+        const achado = naMira(await lerMoldura(leitores[vez % leitores.length], vez++ % 3 === 2 ? 2.4 : 1.2))   // 2.4: etiqueta grande, que passa da moldura;
+        if (achado && fluxo) { contornar(achado); lido(achado.codigo); }
+      } catch (e) {}
     }
     setTimeout(olhar, 60);
   })();
 }
 
+function ligarZoom(trilha) {
+  const limite = trilha.getCapabilities?.().zoom, maximo = limite ? Math.min(limite.max, 4) : 4;
+  const passos = [1, 2, 3, 4].filter(z => z <= maximo);
+  async function usar(z) {
+    if (!passos.includes(z)) z = passos.at(-1);
+    let naCamera = false;
+    if (limite) try { await trilha.applyConstraints({ advanced: [{ zoom: Math.max(limite.min, z) }] }); naCamera = true; } catch (e) {}
+    zoomDigital = naCamera ? 1 : z;
+    $('video').style.transform = `scale(${zoomDigital})`;
+    $('zoom').textContent = `Zoom ${z}x`;
+    guardar('zoom', z);
+    $('zoom').onclick = () => usar(passos[(passos.indexOf(z) + 1) % passos.length]);
+  }
+  return usar(pegar('zoom', 2));
+}
+
+let fluxo = null, tranca = null, sono = 0, volta = 0;
+const PRONTO = ['', 'Pronto! Pode ler o próximo', 'Ponha o código na moldura'];
+
+function acordar() {                                          // 1 minuto sem ler nada: desliga a câmera
+  clearTimeout(sono);
+  sono = setTimeout(() => parar('Desliguei a câmera para poupar a bateria.'), 60000);
+}
+
+function parar(recado) {
+  clearTimeout(sono); clearTimeout(volta);
+  if (fluxo) fluxo.getTracks().forEach(t => { t.onended = null; t.stop(); });
+  fluxo = null;
+  $('video').srcObject = null;
+  tranca?.release().catch(() => {}); tranca = null;
+  $('recado').textContent = recado;
+  $('inicio').hidden = false;
+}
+$('parar').onclick = () => parar('Câmera desligada.' + (fila.length ? ' Ainda salvando ' + fila.length + ' leitura(s), espere um pouco.' : ''));
+document.addEventListener('visibilitychange', () => { if (document.hidden && fluxo) parar('Câmera desligada.'); });
+
 async function ligarCamera() {
-  const fluxo = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } } });
+  parar('');
+  fluxo = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } } });
   $('video').srcObject = fluxo;
   const trilha = fluxo.getVideoTracks()[0];
-  trilha.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
+  await trilha.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
+  await ligarZoom(trilha);
   if (trilha.getCapabilities?.().torch) {
     let acesa = false;
     $('luz').hidden = false;
     $('luz').onclick = () => trilha.applyConstraints({ advanced: [{ torch: acesa = !acesa }] }).catch(() => {});
   }
-  trilha.onended = () => { $('recado').textContent = 'A câmera parou. Toque em começar.'; $('inicio').hidden = false; };
+  trilha.onended = () => parar('A câmera parou. Toque em começar.');
 }
 
 let olhando = false;
@@ -231,7 +300,8 @@ $('comecar').onclick = async () => {
   }
   $('inicio').hidden = true;
   if (!olhando) { olhando = true; lerCamera(); }
-  navigator.wakeLock?.request('screen').catch(() => {});
+  navigator.wakeLock?.request('screen').then(t => { tranca = t; }).catch(() => {});
+  mostrar('', 'Ponha o código na moldura', 'Só leio o que estiver dentro dela'); acordar();
   atualizar(); enviar();
 };
 
