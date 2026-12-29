@@ -5,7 +5,15 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex">
 <meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#141821">
+<meta name="apple-mobile-web-app-title" content="PEGA">
+<link rel="icon" href="icone-192.png">
+<link rel="apple-touch-icon" href="icone-iphone.png">
 <title>Leitor PEGA</title>
+<script>
+// No iPhone o ícone tem memória separada: sem o manifesto, ele guarda o link inteiro e continua ligado à planilha.
+if (!/iPhone|iPad|iPod/.test(navigator.userAgent)) document.head.insertAdjacentHTML('beforeend', '<link rel="manifest" href="app.webmanifest">');
+</script>
 <style>
 *{box-sizing:border-box}
 body{margin:0;font-family:Arial,sans-serif;background:#141821;color:#fff;min-height:100vh;display:flex;flex-direction:column}
@@ -30,6 +38,7 @@ button,input{font:inherit}
 #barra{display:flex;gap:8px;padding:10px;align-items:center;font-size:16px}#fila{padding:0 12px 10px;font-size:16px}
 #barra button,.grande{border:0;border-radius:10px;padding:12px 16px;background:#3b4560;color:#fff}
 #barra #parar{flex:1;background:#d3202b;font-size:22px;font-weight:bold;padding:16px}
+#instalar{border:0;border-radius:10px;padding:16px;background:#e05a00;color:#fff;font-size:18px;font-weight:bold}#instalar[hidden]{display:none}
 #reserva,.dupla{display:flex;gap:8px}.dupla[hidden]{display:none}#reserva{padding:0 10px 10px}
 .foto,.digitar{flex:1;border:0;border-radius:10px;padding:14px 6px;background:#3b4560;color:#fff;font-size:17px}
 #dica{padding:0 12px 10px;font-size:13px;color:#aeb7cc}#versao{color:#8b94aa}
@@ -57,11 +66,13 @@ button,input{font:inherit}
 <div id="fila"></div><div id="dica"></div>
 <ul id="lista"></ul>
 <div id="inicio">
+  <img src="icone-192.png" alt="" width="96" height="96" style="align-self:center">
   <h1>Leitor PEGA</h1>
   <p id="recado">Quem está usando este celular?</p>
   <input id="quem" placeholder="Seu nome" autocomplete="off" maxlength="40">
   <button class="grande" id="comecar">COMEÇAR A LER</button>
   <div class="dupla"><button class="foto">📷 TIRAR FOTO</button><button class="digitar">⌨️ DIGITAR OS</button></div>
+  <button id="instalar" hidden>📲 PÔR NA TELA DO CELULAR</button>
   <small id="versao"></small>
 </div>
 <div id="caixa" hidden><h2 id="pergunta"></h2><input id="numero" placeholder="Exemplo: 0175 ou M12-30-0175" autocomplete="off" autocapitalize="characters" maxlength="20"><div id="opcoes"></div><button id="cancelar">CANCELAR</button></div>
@@ -80,7 +91,7 @@ const URL_PLANILHA = pegar('url', '');
 let fila = pegar('fila', []), pedidos = new Map(), rastreios = new Map(), recentes = new Map();
 let enviando = false, espera = 0, som = null;
 
-const VERSAO = 'V3';
+const VERSAO = 'V4';
 const TITULO = { impressa: 'OS IMPRESSA', produzido: 'PEDIDO IMPRESSO', embalado: 'PEDIDO EMBALADO' };
 
 function entender(codigo) {                                   // a mesma regra do Codigo.gs
@@ -421,6 +432,24 @@ if (!URL_PLANILHA) {
   $('recado').textContent = 'Abra pelo link que o Paulo mandou no WhatsApp.';
   $('quem').hidden = $('comecar').hidden = document.querySelector('.dupla').hidden = true;
 }
+/* ---- Ícone na tela do celular ---- */
+const noIcone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+let convite = null;
+$('instalar').hidden = !!noIcone || !URL_PLANILHA;
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); convite = e; });
+addEventListener('appinstalled', () => { $('instalar').hidden = true; $('recado').textContent = 'Pronto! O ícone PEGA está na tela do celular.'; });
+$('instalar').onclick = async () => {
+  if (!convite) {
+    $('recado').textContent = /iPhone|iPad|iPod/.test(navigator.userAgent) ? 'Toque em Compartilhar e em "Adicionar à Tela de Início".' : 'Toque no menu do navegador (⋮ ou ☰) e em "Adicionar à tela inicial" ou "Instalar app".';
+    return;
+  }
+  convite.prompt(); await convite.userChoice; convite = null;
+};
+if (URL_PLANILHA) navigator.storage?.persist?.().catch(() => {});   // pede ao navegador para não apagar o endereço da planilha
+// Aberto pelo ícone, com nome salvo e câmera já permitida: começa a ler direto.
+if (noIcone && URL_PLANILHA && $('quem').value) navigator.permissions?.query({ name: 'camera' }).then(p => { if (p.state === 'granted') comecar(); }).catch(() => {});
+document.addEventListener('pointerdown', () => { som = som || new (window.AudioContext || window.webkitAudioContext)(); som.resume(); });
+
 situacaoFila();
 setInterval(() => { if (!document.hidden && URL_PLANILHA && olhando) atualizar(); }, 60000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) enviar(); });
