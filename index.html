@@ -35,6 +35,8 @@ button,input{font:inherit}
 #aviso b{font-size:30px;line-height:1.15}#aviso span{font-size:19px;margin-top:8px}
 #aviso.impressa{background:#ff5fd2;color:#000}#aviso.produzido{background:#0b8a2f}#aviso.embalado{background:#1155cc}
 #aviso.espera{background:#6b4bb8}#aviso.aviso{background:#ffc02e;color:#000}#aviso.erro{background:#d3202b}
+#aviso.ja{background:#e00000;color:#fff;border:10px solid #fff;animation:susto .25s 4}#aviso.ja b{font-size:34px}
+#aviso.ja b::before{content:"✕";display:block;font-size:84px;line-height:.9}@keyframes susto{50%{background:#fff;color:#e00000}}
 #barra{display:flex;gap:8px;padding:10px;align-items:center;font-size:16px}#fila{padding:0 12px 10px;font-size:16px}
 #barra button,.grande{border:0;border-radius:10px;padding:12px 16px;background:#3b4560;color:#fff}
 #barra #parar{flex:1;background:#d3202b;font-size:22px;font-weight:bold;padding:16px}
@@ -91,8 +93,8 @@ const URL_PLANILHA = pegar('url', '');
 let fila = pegar('fila', []), pedidos = new Map(), rastreios = new Map(), recentes = new Map();
 let enviando = false, espera = 0, som = null;
 
-const VERSAO = 'V4';
-const TITULO = { impressa: 'OS IMPRESSA', produzido: 'PEDIDO IMPRESSO', embalado: 'PEDIDO EMBALADO' };
+const VERSAO = 'V5';
+const TITULO = { impressa: 'OS IMPRESSA', produzido: 'PEDIDO PRODUZIDO', embalado: 'PEDIDO EMBALADO' };
 
 function entender(codigo) {                                   // a mesma regra do Codigo.gs
   const c = codigo.trim().toUpperCase();
@@ -111,11 +113,34 @@ function tocar(bom) {
   navigator.vibrate?.(bom ? 80 : [200, 100, 200]);
 }
 
+/** O "bé" de código repetido: grave e áspero, diferente do som dos outros avisos. */
+function be() {
+  try {
+    const o = som.createOscillator(), g = som.createGain(), t = som.currentTime;
+    o.type = 'sawtooth'; o.frequency.setValueAtTime(190, t); o.frequency.linearRampToValueAtTime(120, t + .8);
+    g.gain.value = .5; o.connect(g).connect(som.destination); o.start(t); o.stop(t + .8);
+  } catch (e) {}
+  navigator.vibrate?.([400, 100, 400]);
+}
+
 function mostrar(classe, titulo, texto) {
   $('aviso').className = classe;
   $('aviso').innerHTML = '<b></b><span></span>';
   $('aviso').firstChild.textContent = titulo;
   $('aviso').lastChild.textContent = texto || '';
+}
+
+let ultima = '';                                              // a leitura que está na tela
+let fixo = false;                                             // aviso que fica na tela até a próxima leitura
+const comJa = new Set();                                      // leituras em que o X vermelho já apareceu
+const comVolumes = new Set();                                 // leituras em que o aviso de volumes já apareceu
+function avisarVolumes(n, os) { mostrar('aviso', `ATENÇÃO: ${n} VOLUMES`, `Ponha os ${n} no pacote. ${os}`); }
+
+/** X vermelho e "bé". Fica na tela até a próxima leitura. */
+function avisarJa(tipo, quando, os, volumes) {
+  clearTimeout(volta); fixo = true;
+  mostrar('ja', 'JÁ FOI ESCANEADA', `${TITULO[tipo]}${!quando || quando === 'antes' ? '' : ' em ' + quando}. ${os}${tipo === 'embalado' && volumes > 1 ? `. São ${volumes} volumes` : ''}`);
+  be();
 }
 
 function listar(texto, chave) {
@@ -134,26 +159,31 @@ function lido(codigo) {
   if (!c) return;                                             // CEP, nota fiscal e outros códigos da etiqueta são ignorados
   const id = c.tipo + c.valor;
   acordar();
-  clearTimeout(volta);
-  volta = setTimeout(() => mostrar(...PRONTO), 2500);
   if (agora - (recentes.get(id) || 0) < 6000) {
-    recentes.set(id, agora);
+    recentes.set(id, agora);                                  // o celular continua parado no mesmo código
+    if (!fixo && !fila.some(l => l.chave === ultima)) { clearTimeout(volta); volta = setTimeout(() => mostrar(...PRONTO), 2500); }
     if (!$('aviso').className) mostrar('', 'Este já foi lido ✅', 'Ponha outro código na moldura');
     return;
   }
   recentes.set(id, agora);
+  fixo = false;
+  clearTimeout(volta);
+  volta = setTimeout(() => mostrar(...PRONTO), 2500);
   const p = c.tipo === 'embalado' ? rastreios.get(c.valor) : pedidos.get(c.valor);
   const os = p ? p[1] : c.valor, hora = new Date().toLocaleTimeString('pt-BR').slice(0, 5);
-  let bom = true;
+  const naFila = fila.some(l => l.codigo.trim().toUpperCase() === codigo.trim().toUpperCase());   // lido antes, ainda sem resposta
+  let bom = true, volumes = false, ja = false;
   if (p && p[3] === 'cancelado') { mostrar('erro', 'PEDIDO CANCELADO', os + '. Não produza e não envie'); bom = false; }
   else if (p && p[3] === 'enviado' && c.tipo !== 'embalado') { mostrar('aviso', 'JÁ ENVIADO', os); bom = false; }
-  else if (!p && pedidos.size && c.tipo === 'embalado') mostrar('espera', 'ETIQUETA GUARDADA', 'Marca embalado quando o rastreio entrar na planilha');
-  else if (p && p[4]?.[c.tipo]) mostrar('aviso', 'JÁ LIDO ✅', `${TITULO[c.tipo]} em ${p[4][c.tipo]}. ${os}`);
-  else mostrar(c.tipo, TITULO[c.tipo], os);
-  if (p && bom) { p[4] = p[4] || {}; p[4][c.tipo] = p[4][c.tipo] || new Date().toLocaleDateString('pt-BR').slice(0, 5) + ' ' + hora; }
-  if (!bom) clearTimeout(volta);                              // alerta de cancelado fica na tela até a próxima leitura
-  tocar(bom);
+  else if (p?.[4]?.[c.tipo] || naFila) { avisarJa(c.tipo, p?.[4]?.[c.tipo], os, p?.[5]); ja = true; }
+  else if (c.tipo === 'embalado' && p?.[5] > 1) { avisarVolumes(p[5], os); volumes = true; }
+  else { clearTimeout(volta); mostrar('', 'SALVANDO…', `${TITULO[c.tipo]}. ${os}`); }     // a cor só vem quando a planilha confirma
+  if (!bom || volumes) { clearTimeout(volta); fixo = true; }                              // alerta de cancelado fica na tela até a próxima leitura
+  if (!ja) tocar(bom && !volumes);
   const chave = agora + '-' + Math.random().toString(36).slice(2, 7);
+  ultima = chave;
+  if (volumes) comVolumes.add(chave);
+  if (ja) comJa.add(chave);
   fila.push({ chave, codigo, quem: pegar('quem', '') });
   guardar('fila', fila);
   listar(`${hora}  ${TITULO[c.tipo]}  ${os}  ⏳`, chave);
@@ -183,9 +213,26 @@ async function enviar() {
     for (const r of j.resultados) {
       const li = document.querySelector(`[data-chave="${r.chave}"]`), sinal = { ok: '✅', espera: '🕓' }[r.nivel] || '⚠️ ' + r.texto;
       if (li) li.textContent = li.textContent.replace('⏳', sinal);
-      if (r.nivel === 'erro' || r.nivel === 'aviso') { mostrar(r.nivel, r.texto, r.os || r.id); tocar(false); }
+      // Só a planilha diz que marcou: leitura recusada não pode aparecer depois como já escaneada.
+      const tipo = entender(lote.find(l => l.chave === r.chave)?.codigo || '')?.tipo, p = pedidos.get(r.id);
+      if (p && tipo && r.feito) { p[4] = p[4] || {}; p[4][tipo] = r.feito; }
+      if (r.ja) { if (!comJa.has(r.chave)) avisarJa(tipo, r.ja, r.os || r.id, r.volumes); }
+      else if (r.nivel === 'ok' && r.feito && comJa.has(r.chave)) {   // a etapa foi apagada na planilha e a lista daqui estava velha
+        fixo = false; clearTimeout(volta); volta = setTimeout(() => mostrar(...PRONTO), 2500);
+        mostrar(tipo, TITULO[tipo], r.os || r.id); tocar(true);
+      }
+      else if (r.nivel === 'erro' || r.nivel === 'aviso') { clearTimeout(volta); fixo = true; mostrar(r.nivel, r.texto, r.os || r.id); tocar(false); }
+      else if (r.volumes > 1 && !comVolumes.has(r.chave)) { clearTimeout(volta); fixo = true; avisarVolumes(r.volumes, r.os || r.id); tocar(false); }
+      else if (r.chave === ultima && !fixo) {                   // confirmado: agora sim, com a cor da etapa
+        clearTimeout(volta); volta = setTimeout(() => mostrar(...PRONTO), 2500);
+        if (r.nivel === 'espera') mostrar('espera', 'ETIQUETA GUARDADA', 'Marca embalado quando o rastreio entrar na planilha');
+        else mostrar(tipo, TITULO[tipo] + ' ✅', `${r.os || r.id}. Salvo na planilha`);
+      }
     }
-  } catch (e) { espera = Math.min(30000, (espera || 1500) * 2); }
+  } catch (e) {
+    espera = Math.min(30000, (espera || 1500) * 2);
+    if (!fixo && fila.some(l => l.chave === ultima)) mostrar('espera', 'AINDA NÃO SALVOU', 'Está guardada no celular. Vou tentar de novo');
+  }
   enviando = false;
   situacaoFila();
   if (fila.length) setTimeout(enviar, espera || 50);
@@ -422,7 +469,7 @@ async function digitado(parte) {
 document.querySelectorAll('.digitar').forEach(b => { b.onclick = () => {
   if (!temNome()) return;
   if (!pedidos.size) atualizar();
-  perguntar('Número da OS', [{ tipo: 'impressa', texto: 'OS IMPRESSA (QR de cima)', fazer: () => digitado('OS_SUPERIOR') }, { tipo: 'produzido', texto: 'PEDIDO IMPRESSO (canhoto)', fazer: () => digitado('OS_INFERIOR') }], true);
+  perguntar('Número da OS', [{ tipo: 'impressa', texto: 'OS IMPRESSA (QR de cima)', fazer: () => digitado('OS_SUPERIOR') }, { tipo: 'produzido', texto: 'PEDIDO PRODUZIDO (canhoto)', fazer: () => digitado('OS_INFERIOR') }], true);
   $('numero').focus();
 }; });
 $('versao').textContent = 'Leitor PEGA ' + VERSAO;
