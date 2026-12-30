@@ -93,7 +93,7 @@ const URL_PLANILHA = pegar('url', '');
 let fila = pegar('fila', []), pedidos = new Map(), rastreios = new Map(), recentes = new Map();
 let enviando = false, espera = 0, som = null;
 
-const VERSAO = 'V5';
+const VERSAO = 'V6';
 const TITULO = { impressa: 'OS IMPRESSA', produzido: 'PEDIDO PRODUZIDO', embalado: 'PEDIDO EMBALADO' };
 
 function entender(codigo) {                                   // a mesma regra do Codigo.gs
@@ -177,7 +177,7 @@ function lido(codigo) {
   else if (p && p[3] === 'enviado' && c.tipo !== 'embalado') { mostrar('aviso', 'JÁ ENVIADO', os); bom = false; }
   else if (p?.[4]?.[c.tipo] || naFila) { avisarJa(c.tipo, p?.[4]?.[c.tipo], os, p?.[5]); ja = true; }
   else if (c.tipo === 'embalado' && p?.[5] > 1) { avisarVolumes(p[5], os); volumes = true; }
-  else { clearTimeout(volta); mostrar('', 'SALVANDO…', `${TITULO[c.tipo]}. ${os}`); }     // a cor só vem quando a planilha confirma
+  else { clearTimeout(volta); mostrar('', 'SALVANDO… pode ler o próximo', `${TITULO[c.tipo]}. ${os}`); }     // a cor só vem quando a planilha confirma
   if (!bom || volumes) { clearTimeout(volta); fixo = true; }                              // alerta de cancelado fica na tela até a próxima leitura
   if (!ja) tocar(bom && !volumes);
   const chave = agora + '-' + Math.random().toString(36).slice(2, 7);
